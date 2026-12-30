@@ -41,7 +41,9 @@ fn resolve_uid(target: &str) -> Result<(String, u32)> {
         if let (Some(name), Some(value)) = (it.next(), it.next())
             && name == target
         {
-            let uid = value.parse::<u32>().context("invalid uid in packages.list")?;
+            let uid = value
+                .parse::<u32>()
+                .context("invalid uid in packages.list")?;
             return Ok((target.to_owned(), uid));
         }
     }
