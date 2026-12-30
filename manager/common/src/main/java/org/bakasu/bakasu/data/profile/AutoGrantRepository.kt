@@ -1,14 +1,13 @@
 package org.bakasu.bakasu.data.profile
 
-import android.app.Application
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import org.bakasu.bakasu.data.packageinfo.findPackage
+import org.bakasu.bakasu.data.packageinfo.InstalledPackageRepository
 import org.bakasu.bakasu.data.shell.KsuCliRepository
 
 class AutoGrantRepository(
-    private val application: Application,
+    private val installedPackageRepository: InstalledPackageRepository,
     private val profileRepository: ProfileRepository,
     private val ksuCliRepository: KsuCliRepository,
 ) {
@@ -27,11 +26,13 @@ class AutoGrantRepository(
 
     suspend fun grantRoot() = withContext(Dispatchers.IO) {
         val packagesToGrant = BUILT_IN_PACKAGES + ksuCliRepository.readAutoGrantPackages()
+        // Resolve UIDs from the KSU root-service package list; PackageManager lookups are
+        // limited by Android 11+ package visibility and silently miss other packages.
+        installedPackageRepository.refresh()
+        val uidByPackage = installedPackageRepository.packages.value
+            .associate { it.packageName to it.uid }
         for (packageName in packagesToGrant) {
-            val uid = application.packageManager.findPackage(packageName)?.applicationInfo?.uid
-            if (uid == null) {
-                continue
-            }
+            val uid = uidByPackage[packageName]?.takeIf { it > 0 } ?: continue
             updateProfile(packageName, uid)
         }
         updateProfile(SHELL_PACKAGE, SHELL_UID)
