@@ -129,6 +129,16 @@ enum Commands {
         command: Profile,
     },
 
+    /// Immediately grant or revoke root for a package (live, persisted to allowlist)
+    Allow {
+        /// Package name or UID
+        package: String,
+
+        /// Revoke root instead of granting
+        #[arg(long)]
+        deny: bool,
+    },
+
     /// Manage kernel features
     Feature {
         #[command(subcommand)]
@@ -792,6 +802,8 @@ pub fn run() -> Result<()> {
                 profile::list_templates(name, locale.as_deref())
             }
         },
+
+        Commands::Allow { package, deny } => profile::allow(package, deny),
 
         Commands::Feature { command } => match command {
             Feature::Get { id, config } => {

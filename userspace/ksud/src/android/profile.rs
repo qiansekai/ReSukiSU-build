@@ -1,11 +1,96 @@
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 
 use crate::{
-    android::{sepolicy, utils::ensure_dir_exists},
+    android::{ksucalls, sepolicy, uapi, utils::ensure_dir_exists},
     defs,
 };
+
+const APP_PROFILE_VERSION: u32 = 4;
+const APP_PROFILE_SIZE: usize = 784;
+// Byte offsets inside the 784-byte `struct app_profile` (uapi/app_profile.h, verified
+// against real allowlist records): version|key[256]|curr_uid|allow_su|pad|union{...}.
+const OFF_VER: usize = 0;
+const OFF_KEY: usize = 4;
+const OFF_CURR_UID: usize = 260;
+const OFF_ALLOW_SU: usize = 264;
+const OFF_RP_USE_DEFAULT: usize = 272;
+const OFF_RP_UID: usize = 536;
+const OFF_RP_GID: usize = 540;
+const OFF_RP_DOMAIN: usize = 704;
+const OFF_RP_NAMESPACE: usize = 768;
+const OFF_RP_FLAGS: usize = 776;
+
+fn resolve_uid(target: &str) -> Result<(String, u32)> {
+    let list = std::fs::read_to_string("/data/system/packages.list")
+        .context("failed to read /data/system/packages.list (run as root)")?;
+    if let Ok(uid) = target.parse::<u32>() {
+        for line in list.lines() {
+            let mut it = line.split_whitespace();
+            if let (Some(name), Some(value)) = (it.next(), it.next())
+                && value.parse::<u32>().ok() == Some(uid)
+            {
+                return Ok((name.to_owned(), uid));
+            }
+        }
+        bail!("no package found for uid {uid}");
+    }
+    for line in list.lines() {
+        let mut it = line.split_whitespace();
+        if let (Some(name), Some(value)) = (it.next(), it.next())
+            && name == target
+        {
+            let uid = value.parse::<u32>().context("invalid uid in packages.list")?;
+            return Ok((target.to_owned(), uid));
+        }
+    }
+    bail!("package not found: {target}");
+}
+
+/// Grant (or revoke with `deny`) root for an app immediately via the kernel SET_APP_PROFILE
+/// ioctl. Takes effect at once and the kernel persists it to /data/adb/ksu/.allowlist.
+pub fn allow(target: String, deny: bool) -> Result<()> {
+    let (pkg, uid) = resolve_uid(&target)?;
+    if std::mem::size_of::<uapi::app_profile>() != APP_PROFILE_SIZE {
+        bail!(
+            "unexpected app_profile size {}",
+            std::mem::size_of::<uapi::app_profile>()
+        );
+    }
+    let mut cmd = uapi::ksu_set_app_profile_cmd {
+        profile: unsafe { std::mem::zeroed() },
+    };
+    unsafe {
+        let p = &mut cmd.profile as *mut uapi::app_profile as *mut u8;
+        *(p.add(OFF_VER) as *mut u32) = APP_PROFILE_VERSION;
+        let key = pkg.as_bytes();
+        std::ptr::copy_nonoverlapping(key.as_ptr(), p.add(OFF_KEY), key.len().min(255));
+        *(p.add(OFF_CURR_UID) as *mut i32) = uid as i32;
+        *p.add(OFF_ALLOW_SU) = u8::from(!deny);
+        if !deny {
+            *p.add(OFF_RP_USE_DEFAULT) = 1;
+            *(p.add(OFF_RP_UID) as *mut i32) = 0;
+            *(p.add(OFF_RP_GID) as *mut i32) = 0;
+            let domain = b"u:r:ksu:s0\0";
+            std::ptr::copy_nonoverlapping(domain.as_ptr(), p.add(OFF_RP_DOMAIN), domain.len());
+            *(p.add(OFF_RP_NAMESPACE) as *mut i32) = 0;
+            *(p.add(OFF_RP_FLAGS) as *mut u64) = 1;
+        }
+    }
+    ksucalls::set_app_profile(&mut cmd)?;
+    println!(
+        "{} {} (uid {})",
+        if deny {
+            "revoked root for"
+        } else {
+            "granted root for"
+        },
+        pkg,
+        uid
+    );
+    Ok(())
+}
 
 pub fn set_sepolicy(pkg: String, policy: String) -> Result<()> {
     ensure_dir_exists(defs::PROFILE_SELINUX_DIR)?;

@@ -591,3 +591,8 @@ pub fn umount_list_list() -> anyhow::Result<Vec<MountInfo>> {
 
     Ok(list)
 }
+
+pub fn set_app_profile(cmd: &mut uapi::ksu_set_app_profile_cmd) -> Result<()> {
+    ksuctl(uapi::KSU_IOCTL_SET_APP_PROFILE_RUST, &raw mut *cmd)?;
+    Ok(())
+}
