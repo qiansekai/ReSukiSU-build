@@ -80,7 +80,27 @@ pub fn allow(target: String, deny: bool) -> Result<()> {
             *(p.add(OFF_RP_FLAGS) as *mut u64) = 1;
         }
     }
-    ksucalls::set_app_profile(&mut cmd)?;
+    // SET_APP_PROFILE is gated by `only_manager` in the kernel: it checks whether the
+    // caller's real uid is a registered manager appid. When invoked as root, temporarily
+    // switch the real/effective uid to the manager uid for the ioctl, then restore root.
+    let switched = unsafe { libc::getuid() } == 0;
+    if switched {
+        let manager_uid = ksucalls::get_manager_appid()?;
+        if manager_uid == 0 {
+            bail!("manager app is not registered with the kernel");
+        }
+        if unsafe { libc::setresuid(manager_uid, manager_uid, 0) } != 0 {
+            bail!(
+                "setresuid to manager uid {manager_uid} failed: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+    }
+    let result = ksucalls::set_app_profile(&mut cmd);
+    if switched {
+        unsafe { libc::setresuid(0, 0, 0) };
+    }
+    result?;
     println!(
         "{} {} (uid {})",
         if deny {
